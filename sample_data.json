@@ -1,0 +1,74 @@
+{
+  "msa_sample": {
+    "fund_name": "MSA Venture Fund III L.P.",
+    "lp_name": "Five Elements Capital Pte Ltd",
+    "notice_date": "April 1, 2026",
+    "due_date": "April 17, 2026",
+    "amount_due": "4,986.30",
+    "capital_commitment": "1,000,000.00",
+    "drawn_capital": "904,715.24",
+    "undrawn_commitment": "95,284.76",
+    "drawdown_number": "Drawdown Notice #18",
+    "investment_target": "MSA Venture Fund III L.P. — Management Fee",
+    "investment_type": "Management Fee",
+    "fund_manager": "",
+    "call_breakdown": {
+      "investments": "",
+      "management_fee": "4,986.30",
+      "equalization_interest": "",
+      "description": "Management Fee"
+    },
+    "source_bank": "Barclays",
+    "source_account": "72594433",
+    "beneficiary_bank": "East-West Bank",
+    "beneficiary_address": "9300 Flair Drive, 4th Fl. El Monte, CA 91731",
+    "beneficiary_aba": "",
+    "beneficiary_swift": "EWBKUS66XXX",
+    "beneficiary_account": "8003211862",
+    "reference": "Five Elements Capital Pte Ltd",
+    "wire_warning": "Payment must be sent from an account in the exact name of the Limited Partner. After wiring, provide SWIFT/federal reference to MSAVFIII@langhamhall.com",
+    "signatories": [
+      {"role": "Prepared by",     "name": "Yopi Ivanda"},
+      {"role": "Approved by",     "name": "Kimin Tanoto"},
+      {"role": "Acknowledged by", "name": "Fiona Tanoto"}
+    ],
+    "call_history": []
+  },
+
+  "ca_select_sample": {
+    "fund_name": "CA Select Co-Investments 2024 (Cayman Feeder), LP",
+    "lp_name": "Life Projects Eternals Pte. Ltd",
+    "notice_date": "April 03, 2026",
+    "due_date": "April 09, 2026",
+    "amount_due": "288,742.95",
+    "capital_commitment": "1,000,000.00",
+    "drawn_capital": "271,081.16",
+    "undrawn_commitment": "728,918.84",
+    "drawdown_number": "",
+    "investment_target": "CA Select Co-Investments 2024 (Cayman Feeder), LP — Cambridge Associates / State Street",
+    "investment_type": "Investments / expenses + Management fees + Equalization interest",
+    "fund_manager": "Cambridge Associates / State Street",
+    "equalization_note": "Equalization interest calculated per section 2.2.5 of the Amended and Restated LPA as of September 30, 2024.",
+    "call_breakdown": {
+      "investments": "271,081.16",
+      "management_fee": "10,383.56",
+      "equalization_interest": "7,278.23",
+      "description": "Investments / expenses + Management fees + Equalization interest"
+    },
+    "source_bank": "BOS Singapore",
+    "source_account": "1000106180-1",
+    "beneficiary_bank": "SVB, a Division of First Citizens Bank",
+    "beneficiary_address": "239 Fayetteville St, Raleigh, NC 27601, United States",
+    "beneficiary_aba": "121140399",
+    "beneficiary_swift": "SVBKUS6S",
+    "beneficiary_account": "3304473216",
+    "reference": "Life Projects Eternals Pte. Ltd.",
+    "wire_warning": "Funds must be received from an account in the exact name of the Investor as stated in the Subscription Agreement.",
+    "signatories": [
+      {"role": "Prepared by",     "name": "Yopi Ivanda"},
+      {"role": "Approved by",     "name": "Kimin Tanoto"},
+      {"role": "Acknowledged by", "name": "Fiona Tanoto"}
+    ],
+    "call_history": []
+  }
+}
