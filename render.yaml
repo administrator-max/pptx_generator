@@ -1,0 +1,18 @@
+services:
+  - type: web
+    name: pptx-generator
+    runtime: python
+    plan: free                # bump to 'starter' for SLA + always-on
+    region: singapore         # match Apps Script + Drive locality
+    branch: main
+    buildCommand: pip install --upgrade pip && pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 60 --access-logfile -
+    healthCheckPath: /health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.7
+      - key: PYTHONUNBUFFERED
+        value: "1"
+      - key: WEB_CONCURRENCY
+        value: "2"
+    autoDeploy: true

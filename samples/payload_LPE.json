@@ -1,0 +1,38 @@
+{
+  "lp_entity": "LPE",
+  "lp_name": "Life Projects Eternals Pte. Ltd.",
+  "fund_name": "CA Select Co-Investments 2024 (Cayman Feeder), LP",
+  "fund_manager": "Cambridge Associates / State Street",
+  "notice_date": "April 03, 2026",
+  "due_date": "April 09, 2026",
+  "amount_due": "288,742.95",
+  "investor_code": "180301",
+  "call_breakdown": {
+    "investments": "271080.61",
+    "management_fee": "17662.34"
+  },
+  "undrawn_commitment": "728919.39",
+  "beneficiary_bank": "JPMorgan Chase",
+  "beneficiary_address": "New York, NY 10004",
+  "beneficiary_aba": "021000021",
+  "beneficiary_swift": "CHASUS33",
+  "beneficiary_account": "123-456-789",
+  "reference": "Life Projects Eternals Pte. Ltd.",
+  "portfolio_matrix": {
+    "month_year": "April 2026",
+    "due_date_label": "April 09, 2026",
+    "current_fund": "CA Select",
+    "funds": [
+      {"name": "Clearlake",   "committed": 5000000, "total_invested": 849744,  "remaining": 4150256},
+      {"name": "Galvanize",   "committed": 1000000, "total_invested": 510413,  "remaining": 489587},
+      {"name": "Thoma Bravo", "committed": 5000000, "total_invested": 471442,  "remaining": 4528558},
+      {"name": "CA Select",   "committed": 1000000, "total_invested": 271081,  "remaining": 728919}
+    ],
+    "calls_by_fund": {
+      "Clearlake":   [{"amount": 349957, "date": "Sep '25"}, {"amount": 499787, "date": "Jan '26"}],
+      "Galvanize":   [{"amount": 360165, "date": "Oct '25"}, {"amount": 7613, "date": "Oct '25"}, {"amount": 124635, "date": "Nov '25"}, {"amount": 18000, "date": "Mar '26"}],
+      "Thoma Bravo": [{"amount": 471442, "date": "Dec '25"}],
+      "CA Select":   [{"amount": 271081, "date": "Apr '26", "is_current": true}]
+    }
+  }
+}

@@ -1,63 +1,55 @@
 """
-Capital Call Approval PPTX Generator
-Replicates exact style of existing templates (MSA & CA Select).
-Input:  JSON dict (from Claude API extraction)
-Output: .pptx binary bytes
+Entity-aware Capital Call PPTX generator (Stage 2 + pagination).
 
-Usage as library:
-    from generate_pptx import generate_capital_call_pptx
-    pptx_bytes = generate_capital_call_pptx(data)
+Generates a 5-page deck with the portfolio matrix paginated to
+MAX_MATRIX_ROWS_PER_PAGE = 5 rows per page. Total slide count is
+  4 + N_matrix_pages
+where N_matrix_pages depends on the data volume per entity.
 
-Usage as Flask endpoint (see app.py):
-    POST /generate  with JSON body
+Public API:
+    generate_capital_call_pptx(data: dict, profile: EntityProfile) -> bytes
 """
-
 from pptx import Presentation
-from pptx.util import Inches, Pt, Emu
+from pptx.util import Pt
 from pptx.dml.color import RGBColor
 from pptx.enum.text import PP_ALIGN
-from pptx.oxml.ns import qn
-from pptx.oxml import parse_xml
-from lxml import etree
-import copy
 import io
 from datetime import datetime
 
-
-# ── Color palette (from template analysis) ──────────────────────────────────
-GOLD        = RGBColor(0xC9, 0xA8, 0x4C)   # gold accent
-GOLD_LIGHT  = RGBColor(0xE8, 0xC9, 0x6A)   # lighter gold
-NAVY_DARK   = RGBColor(0x1B, 0x2B, 0x5E)   # header bg
-NAVY_MID    = RGBColor(0x2D, 0x3F, 0x7B)   # table total row / info box
-NAVY_DEEP   = RGBColor(0x1E, 0x3A, 0x6E)   # portfolio table header
-NAVY_BG     = RGBColor(0x0F, 0x1E, 0x4A)   # dark slide bg
-DARK_TEXT   = RGBColor(0x1A, 0x1F, 0x35)   # dark body text
-GRAY_LABEL  = RGBColor(0x8A, 0x94, 0xA6)   # muted labels
-GRAY_ROW    = RGBColor(0xE8, 0xEC, 0xF4)   # alternating table row
-GRAY_BOX    = RGBColor(0xEF, 0xF2, 0xF7)   # approval box bg
-GRAY_LINE   = RGBColor(0xB0, 0xB8, 0xC8)   # signature line
-GRAY_WARN   = RGBColor(0xE8, 0xEC, 0xF2)   # warning bar
-GREEN_AMT   = RGBColor(0x1E, 0x7E, 0x5C)   # remaining commitment
-WHITE       = RGBColor(0xFF, 0xFF, 0xFF)
-SLIDE_BG    = RGBColor(0x12, 0x1B, 0x3D)   # slide background
+from entity_profiles import EntityProfile
+from slide3_builders import (
+    build_slide3_page,
+    paginate_matrix,
+    draw_page_pill,
+    MAX_MATRIX_ROWS_PER_PAGE,
+)
 
 
-def rgb(hex_str):
-    """Helper: '#C9A84C' or 'C9A84C' -> RGBColor"""
-    h = hex_str.lstrip('#')
+# ─── Helpers ────────────────────────────────────────────────────────────────
+
+def rgb(h: str) -> RGBColor:
+    h = h.lstrip("#")
     return RGBColor(int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
 
 
-def emu(inches):
+def emu(inches: float) -> int:
     return int(inches * 914400)
 
 
+WHITE       = rgb("FFFFFF")
+DARK_TEXT   = rgb("1A1F35")
+GRAY_LABEL  = rgb("8A94A6")
+GRAY_BOX    = rgb("EFF2F7")
+GRAY_LINE   = rgb("B0B8C8")
+GRAY_WARN   = rgb("E8ECF2")
+GREEN_AMT   = rgb("1E7E5C")
+GREEN_VER   = rgb("0F9B66")
+
+
 def add_shape(slide, left, top, width, height, fill_color=None):
-    """Add a plain rectangle shape."""
-    from pptx.util import Emu as E
     shape = slide.shapes.add_shape(1, emu(left), emu(top), emu(width), emu(height))
-    shape.line.fill.background()  # no border
-    if fill_color:
+    shape.line.fill.background()
+    if fill_color is not None:
         shape.fill.solid()
         shape.fill.fore_color.rgb = fill_color
     else:
@@ -66,43 +58,39 @@ def add_shape(slide, left, top, width, height, fill_color=None):
 
 
 def add_textbox(slide, left, top, width, height):
-    from pptx.util import Emu as E
-    txBox = slide.shapes.add_textbox(emu(left), emu(top), emu(width), emu(height))
-    txBox.line.fill.background()
-    return txBox
+    tb = slide.shapes.add_textbox(emu(left), emu(top), emu(width), emu(height))
+    tb.line.fill.background()
+    return tb
 
 
-def set_text(shape, text, size, bold=False, color=WHITE, align=PP_ALIGN.LEFT, wrap=True):
+def set_text(shape, text, size, bold=False, color=WHITE, align=PP_ALIGN.LEFT, wrap=True, italic=False):
     tf = shape.text_frame
     tf.word_wrap = wrap
     p = tf.paragraphs[0]
     p.alignment = align
-    run = p.add_run()
-    run.text = text
-    run.font.size = Pt(size)
-    run.font.bold = bold
-    run.font.color.rgb = color
+    r = p.add_run()
+    r.text = text
+    r.font.size = Pt(size)
+    r.font.bold = bold
+    r.font.italic = italic
+    r.font.color.rgb = color
     return shape
 
 
 def add_text(slide, left, top, width, height, text, size, bold=False, color=WHITE,
-             align=PP_ALIGN.LEFT, wrap=True):
-    shape = add_textbox(slide, left, top, width, height)
-    set_text(shape, text, size, bold, color, align, wrap)
-    return shape
+             align=PP_ALIGN.LEFT, wrap=True, italic=False):
+    tb = add_textbox(slide, left, top, width, height)
+    set_text(tb, text, size, bold, color, align, wrap, italic)
+    return tb
 
 
 def set_slide_bg(slide, color):
-    """Set solid background color for entire slide."""
-    bg = slide.background
-    fill = bg.fill
-    fill.solid()
-    fill.fore_color.rgb = color
+    slide.background.fill.solid()
+    slide.background.fill.fore_color.rgb = color
 
 
 def add_table(slide, left, top, width, height, rows, cols):
-    table_shape = slide.shapes.add_table(rows, cols, emu(left), emu(top), emu(width), emu(height))
-    return table_shape.table
+    return slide.shapes.add_table(rows, cols, emu(left), emu(top), emu(width), emu(height)).table
 
 
 def cell_fill(cell, color):
@@ -115,516 +103,480 @@ def cell_text(cell, text, size=11, bold=False, color=WHITE, align=PP_ALIGN.LEFT)
     tf.word_wrap = True
     p = tf.paragraphs[0]
     p.alignment = align
-    # Clear existing runs
     for r in p.runs:
         p._p.remove(r._r)
-    run = p.add_run()
-    run.text = text
-    run.font.size = Pt(size)
-    run.font.bold = bold
-    run.font.color.rgb = color
+    r = p.add_run()
+    r.text = text
+    r.font.size = Pt(size)
+    r.font.bold = bold
+    r.font.color.rgb = color
 
 
-# ── SLIDE BUILDERS ───────────────────────────────────────────────────────────
+def fmt_usd(val) -> str:
+    if val in (None, "", "—", "-"):
+        return "—"
+    s = str(val).replace("$", "").replace(",", "").strip()
+    if s.startswith("(") and s.endswith(")"):
+        s = "-" + s[1:-1]
+    try:
+        f = float(s)
+        return f"${f:,.2f}"
+    except ValueError:
+        return str(val)
 
-def build_slide1_cover(slide, prs, data):
-    """Cover slide: left gold bar, title, key dates, dark portfolio box, footer."""
-    set_slide_bg(slide, SLIDE_BG)
 
-    lp  = data.get("lp_name", "")
+def _extract_month_year(date_str: str) -> str:
+    if not date_str:
+        return datetime.now().strftime("%B %Y")
+    months = ["January","February","March","April","May","June",
+             "July","August","September","October","November","December"]
+    for m in months:
+        if m in date_str:
+            parts = date_str.replace(",", "").split()
+            year = next((p for p in parts if p.isdigit() and len(p) == 4), "")
+            return f"{m} {year}".strip()
+    return date_str
+
+
+def _short_fund_label(fund_name_long: str, profile: EntityProfile) -> str:
+    s = (fund_name_long or "").lower()
+    for f in profile.funds:
+        if f.short.lower() in s or s in f.short.lower(): return f.short
+        for alias in f.aliases:
+            if alias.lower() in s: return f.short
+    return fund_name_long.split()[0] if fund_name_long else ""
+
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Slide 1: Cover
+# ═══════════════════════════════════════════════════════════════════════════
+
+def build_slide1_cover(slide, prs, data, profile: EntityProfile):
+    pal = profile.palette
+    NAVY_MID = rgb(pal.navy_mid)
+    GOLD = rgb(pal.gold)
+    GOLD_L = rgb(pal.gold_light)
+
+    set_slide_bg(slide, rgb("121B3D"))
+
     fund = data.get("fund_name", "")
     notice_date = data.get("notice_date", "")
-    due_date    = data.get("due_date", "")
-    amount_due  = data.get("amount_due", "")
+    due_date = data.get("due_date", "")
+    amount_due = data.get("amount_due", "")
     drawdown_no = data.get("drawdown_number", "")
-    inv_target  = data.get("investment_target", fund)
+    inv_target = data.get("investment_target", fund)
 
-    # Left gold accent bar
     add_shape(slide, 0, 0, 0.25, 5.625, GOLD)
 
-    # Top label: "APPROVAL FOR MANAGEMENT  |  [LP short name]"
-    lp_short = lp.upper().replace(" PTE LTD", "").replace(" PTE. LTD", "").strip()
+    lp_short = profile.display_short.upper()
     tb = add_textbox(slide, 0.45, 0.5, 9.1, 0.4)
     tf = tb.text_frame
     tf.word_wrap = False
     p = tf.paragraphs[0]
-    r1 = p.add_run(); r1.text = "APPROVAL FOR MANAGEMENT          "
-    r1.font.size = Pt(11); r1.font.bold = True; r1.font.color.rgb = GOLD
-    r2 = p.add_run(); r2.text = lp_short
-    r2.font.size = Pt(11); r2.font.bold = True; r2.font.color.rgb = WHITE
+    r1 = p.add_run()
+    r1.text = "APPROVAL FOR MANAGEMENT          "
+    r1.font.size, r1.font.bold, r1.font.color.rgb = Pt(11), True, GOLD
+    r2 = p.add_run()
+    r2.text = lp_short
+    r2.font.size, r2.font.bold, r2.font.color.rgb = Pt(11), True, WHITE
 
-    # Main title
     add_text(slide, 0.45, 1.05, 9.1, 1.0, "Capital Call Notice", 44, bold=True, color=WHITE)
-
-    # Fund name
-    add_text(slide, 0.45, 2.05, 9.1, 0.5, fund, 20, color=GOLD_LIGHT)
-
-    # Gold divider line
+    add_text(slide, 0.45, 2.05, 9.1, 0.5, fund, 20, color=GOLD_L)
     add_shape(slide, 0.45, 2.65, 5.0, 0.04, GOLD)
 
-    # Three key stats
     stats = [
         (0.45, "NOTICE DATE", notice_date),
         (3.55, "DUE DATE", due_date),
-        (6.65, "AMOUNT DUE", f"USD {amount_due}" if not str(amount_due).startswith("USD") else amount_due),
+        (6.65, "AMOUNT DUE", fmt_usd(amount_due)),
     ]
     for left, label, value in stats:
-        add_text(slide, left, 2.90, 2.8, 0.3,  label, 9,  bold=True, color=GRAY_LABEL)
-        add_text(slide, left, 3.20, 2.8, 0.4,  value, 16, bold=True, color=WHITE)
+        add_text(slide, left, 2.90, 2.8, 0.3, label, 9, bold=True, color=GRAY_LABEL)
+        add_text(slide, left, 3.20, 2.8, 0.4, value, 16, bold=True, color=WHITE)
 
-    # Dark blue info box at bottom
-    add_shape(slide, 0.45, 3.95, 9.1, 1.1, NAVY_MID)
-    add_text(slide, 0.65, 4.05, 8.8, 0.3,
-             "PORTFOLIO INVESTMENT TARGET", 9, bold=True, color=GOLD)
+    add_shape(slide, 0.45, 3.95, 9.1, 1.0, NAVY_MID)
+    add_text(slide, 0.65, 4.05, 8.8, 0.3, "PORTFOLIO INVESTMENT TARGET", 9, bold=True, color=GOLD)
     add_text(slide, 0.65, 4.35, 8.8, 0.4, inv_target, 14, color=WHITE)
     if drawdown_no:
-        add_text(slide, 0.65, 4.72, 8.8, 0.28, drawdown_no, 11, color=GOLD_LIGHT)
+        add_text(slide, 0.65, 4.72, 8.8, 0.28, drawdown_no, 11, color=GOLD_L)
 
-    # Footer
-    add_text(slide, 0.45, 5.25, 9.1, 0.2,
-             f"{lp.upper()}  |  CONFIDENTIAL", 8, color=GRAY_LABEL)
+    add_text(slide, 0.45, 5.25, 7.5, 0.2,
+             f"{profile.legal_name.upper()}  |  CONFIDENTIAL", 8, color=GRAY_LABEL)
 
 
-def build_slide2_summary(slide, prs, data):
-    """Capital Call Summary with breakdown table."""
-    set_slide_bg(slide, SLIDE_BG)
+# ═══════════════════════════════════════════════════════════════════════════
+# Slide 2: Summary
+# ═══════════════════════════════════════════════════════════════════════════
 
-    lp   = data.get("lp_name", "")
+def build_slide2_summary(slide, prs, data, profile: EntityProfile):
+    pal = profile.palette
+    NAVY_DARK = rgb(pal.navy_dark)
+    NAVY_DEEP = rgb(pal.navy_deep)
+    NAVY_MID = rgb(pal.navy_mid)
+    GOLD = rgb(pal.gold)
+    GOLD_L = rgb(pal.gold_light)
+    GRAY_ROW = rgb(pal.alt_row)
+
+    set_slide_bg(slide, WHITE)
+
     fund = data.get("fund_name", "")
-    cb   = data.get("call_breakdown", {})
-
+    cb = data.get("call_breakdown") or {}
     investments = cb.get("investments", "")
-    mgmt_fee    = cb.get("management_fee", "")
+    mgmt_fee = cb.get("management_fee", "")
     eq_interest = cb.get("equalization_interest", "")
-    amount_due  = data.get("amount_due", "")
-    remaining   = data.get("undrawn_commitment", "")
-    due_date    = data.get("due_date", "")
+    amount_due = data.get("amount_due", "")
+    remaining = data.get("undrawn_commitment", "")
+    due_date = data.get("due_date", "")
+    overpaid = data.get("overpaid_previous", "0")
 
-    # Header bar
-    add_shape(slide, 0, 0, 10.0, 0.9, NAVY_DARK)
-    add_shape(slide, 0, 0, 0.25, 5.625, GOLD)
-    add_text(slide, 0.45, 0.15, 8.0, 0.6, "CAPITAL CALL SUMMARY", 22, bold=True, color=WHITE)
+    show_eq = bool(eq_interest) and profile.accounting.equalization_supported
 
-    # Build table rows dynamically based on available data
-    table_rows = []
-    # Always add header
-    table_rows.append(("Description", fund, True, NAVY_DEEP, WHITE, GOLD_LIGHT))
+    add_shape(slide, 0, 0, 0.17, 5.625, GOLD)
+    add_shape(slide, 0.35, 0.20, 9.3, 0.65, NAVY_DARK)
+    add_text(slide, 0.45, 0.25, 6.0, 0.6, "CAPITAL CALL SUMMARY", 22, bold=True, color=WHITE)
+    add_text(slide, 5.5, 0.30, 4.15, 0.4, fund, 11, color=GOLD_L, align=PP_ALIGN.RIGHT)
+
+    rows = []
+    rows.append(("Description", profile.display_short.upper(), True, NAVY_DEEP, WHITE, WHITE, True))
 
     if investments:
-        table_rows.append(("Investments / expenses", fmt_usd(investments), False, GRAY_ROW, DARK_TEXT, DARK_TEXT))
+        label = "Investments"
+        if fund:
+            label = f"Investments ({_short_fund_label(fund, profile)})"
+        rows.append((label, fmt_usd(investments), False, WHITE, DARK_TEXT, DARK_TEXT, False))
     if mgmt_fee:
-        table_rows.append(("Management Fee", fmt_usd(mgmt_fee), False, WHITE, DARK_TEXT, DARK_TEXT))
-    if eq_interest:
-        table_rows.append(("Equalization Interest", fmt_usd(eq_interest), False, GRAY_ROW, DARK_TEXT, DARK_TEXT))
+        rows.append(("Management Fee", fmt_usd(mgmt_fee), False, GRAY_ROW, DARK_TEXT, DARK_TEXT, False))
+    if show_eq:
+        rows.append(("Equalization Interest", fmt_usd(eq_interest), False, WHITE, DARK_TEXT, DARK_TEXT, False))
 
-    if investments or mgmt_fee or eq_interest:
-        table_rows.append(("Total Capital Call", fmt_usd(amount_due), True, NAVY_MID, WHITE, WHITE))
+    if investments or mgmt_fee or show_eq:
+        rows.append(("Total Capital Call", fmt_usd(amount_due), True, NAVY_MID, WHITE, WHITE, False))
 
-    table_rows.append((f"TOTAL NET CAPITAL CALL due {due_date}", fmt_usd(amount_due), True, GOLD, WHITE, WHITE))
+    rows.append(("Under/(Overpaid) previous capital calls",
+                 fmt_usd(overpaid) if overpaid not in ("","0") else "$0",
+                 False, WHITE, DARK_TEXT, DARK_TEXT, False))
+
+    rows.append((f"TOTAL NET CAPITAL CALL due {due_date}", fmt_usd(amount_due),
+                 True, GOLD, WHITE, WHITE, False))
 
     if remaining:
-        table_rows.append(("Remaining Commitment", fmt_usd(remaining), False, WHITE, DARK_TEXT, GREEN_AMT))
+        rows.append(("Remaining Commitment", fmt_usd(remaining), False, WHITE, DARK_TEXT, GREEN_AMT, False))
 
-    n_rows = len(table_rows)
-    tbl = add_table(slide, 0.45, 1.1, 9.1, 0.34 * n_rows, n_rows, 2)
-
-    # Column widths
+    n_rows = len(rows)
+    tbl = add_table(slide, 0.35, 1.05, 9.3, 0.42 * n_rows, n_rows, 2)
     tbl.columns[0].width = emu(6.5)
-    tbl.columns[1].width = emu(2.6)
+    tbl.columns[1].width = emu(2.8)
 
-    for r_idx, (desc, val, is_bold, fill, c_desc, c_val) in enumerate(table_rows):
-        row_h = 0.45 if is_bold else 0.38
-        tbl.rows[r_idx].height = emu(row_h)
-        cell_fill(tbl.cell(r_idx, 0), fill)
-        cell_fill(tbl.cell(r_idx, 1), fill)
+    for i, (desc, val, is_bold, fill, c_desc, c_val, is_header) in enumerate(rows):
+        tbl.rows[i].height = emu(0.45 if is_bold else 0.38)
+        cell_fill(tbl.cell(i, 0), fill)
+        cell_fill(tbl.cell(i, 1), fill)
         sz = 13 if is_bold else 12
-        cell_text(tbl.cell(r_idx, 0), desc, sz, bold=is_bold, color=c_desc)
-        cell_text(tbl.cell(r_idx, 1), val,  sz, bold=is_bold, color=c_val, align=PP_ALIGN.RIGHT)
+        cell_text(tbl.cell(i, 0), desc, sz, bold=is_bold, color=c_desc)
+        cell_text(tbl.cell(i, 1), val, sz, bold=is_bold, color=c_val, align=PP_ALIGN.RIGHT)
 
-    # Footer note
-    footer = f"LP Account: {lp.upper()}"
-    if data.get("partner_name"):
-        footer += f"  |  Partner: {data['partner_name']}"
-    add_text(slide, 0.45, 5.1, 9.1, 0.3, footer, 9, color=GRAY_LABEL)
+    investor_code = data.get("investor_code", "")
+    footer = f"LP Account: {profile.legal_name}"
+    if investor_code:
+        footer += f"  |  Investor Code: {investor_code}"
+    add_text(slide, 0.35, 5.30, 7.5, 0.3, footer, 9, color=GRAY_LABEL)
 
-    # Equalization note if present
-    eq_note = data.get("equalization_note", "")
-    if eq_note:
-        add_text(slide, 0.45, 4.7, 9.1, 0.35, f"* {eq_note}", 8, color=GRAY_LABEL)
-
-
-def build_slide3_portfolio(slide, prs, data):
-    """Portfolio overview — historical capital call table."""
-    set_slide_bg(slide, SLIDE_BG)
-
-    lp          = data.get("lp_name", "")
-    fund        = data.get("fund_name", "")
-    due_date    = data.get("due_date", "")
-    amount_due  = data.get("amount_due", "")
-    history     = data.get("call_history", [])  # list of {number, amount, date}
-    commitment  = data.get("capital_commitment", "")
-    drawn       = data.get("drawn_capital", "")
-    remaining   = data.get("undrawn_commitment", "")
-    month_year  = _extract_month_year(data.get("notice_date", ""))
-
-    # Left accent
-    add_shape(slide, 0, 0, 0.17, 5.625, GOLD)
-
-    # Header
-    add_text(slide, 0.35, 0.1, 9.3, 0.6, "PORTFOLIO OVERVIEW", 22, bold=True, color=WHITE)
-    add_text(slide, 0.35, 0.65, 9.3, 0.4,
-             f"{lp.upper().replace(' PTE LTD','').replace(' PTE. LTD','')} Investment Summary — {month_year}",
-             13, color=GRAY_LABEL)
-    add_text(slide, 0.35, 1.0, 9.3, 0.35,
-             f"★ Current Capital Call — Due {due_date}", 11, bold=True, color=GOLD_LIGHT)
-
-    # Summary stats row
-    stats = [
-        ("Total Committed", fmt_usd(commitment)),
-        ("Total Drawn", fmt_usd(drawn)),
-        ("Remaining", fmt_usd(remaining)),
-        ("Current Call", fmt_usd(amount_due)),
-    ]
-    stat_w = 2.1
-    for idx, (label, val) in enumerate(stats):
-        x = 0.35 + idx * (stat_w + 0.1)
-        add_shape(slide, x, 1.4, stat_w, 0.75, NAVY_MID)
-        add_text(slide, x + 0.1, 1.45, stat_w - 0.2, 0.25, label, 7, bold=True, color=GRAY_LABEL)
-        c = GREEN_AMT if label == "Remaining" else (GOLD if label == "Current Call" else WHITE)
-        add_text(slide, x + 0.1, 1.68, stat_w - 0.2, 0.4,  val,   12, bold=True, color=c)
-
-    # History table
-    if history:
-        n_rows = len(history) + 2  # header + rows + total
-        n_cols = 3
-        tbl = add_table(slide, 0.35, 2.3, 9.3, 0.28 * n_rows, n_rows, n_cols)
-        tbl.columns[0].width = emu(1.2)
-        tbl.columns[1].width = emu(5.5)
-        tbl.columns[2].width = emu(2.6)
-
-        # Header
-        tbl.rows[0].height = emu(0.32)
-        for c_idx, hdr in enumerate(["Call #", "Description", "Amount"]):
-            cell_fill(tbl.cell(0, c_idx), NAVY_DEEP)
-            cell_text(tbl.cell(0, c_idx), hdr, 8, bold=True, color=WHITE)
-
-        for r_idx, call in enumerate(history, start=1):
-            row_fill = GRAY_ROW if r_idx % 2 == 0 else WHITE
-            tbl.rows[r_idx].height = emu(0.28)
-            is_current = call.get("is_current", False)
-            txt_color  = rgb("B78B32") if is_current else DARK_TEXT
-            label = call.get("label", str(r_idx))
-            desc  = call.get("description", "Capital Call")
-            amt   = call.get("amount", "")
-            dt    = call.get("date", "")
-            display_label = f"{label} ★" if is_current else label
-            cell_fill(tbl.cell(r_idx, 0), row_fill)
-            cell_fill(tbl.cell(r_idx, 1), row_fill)
-            cell_fill(tbl.cell(r_idx, 2), row_fill)
-            cell_text(tbl.cell(r_idx, 0), display_label, 7, color=txt_color)
-            cell_text(tbl.cell(r_idx, 1), f"{desc}  {dt}".strip(), 7, color=txt_color)
-            cell_text(tbl.cell(r_idx, 2), fmt_usd(amt), 7, color=txt_color, align=PP_ALIGN.RIGHT)
-
-        # Total row
-        last = n_rows - 1
-        tbl.rows[last].height = emu(0.32)
-        cell_fill(tbl.cell(last, 0), rgb("B8942A"))
-        cell_fill(tbl.cell(last, 1), rgb("B8942A"))
-        cell_fill(tbl.cell(last, 2), rgb("B8942A"))
-        cell_text(tbl.cell(last, 0), "Total Drawn", 8, bold=True, color=WHITE)
-        cell_text(tbl.cell(last, 1), "", 8, color=WHITE)
-        cell_text(tbl.cell(last, 2), fmt_usd(drawn), 8, bold=True, color=WHITE, align=PP_ALIGN.RIGHT)
-    else:
-        # No history — show a simple 3-stat box
-        add_shape(slide, 0.35, 2.3, 9.3, 2.0, NAVY_MID)
-        add_text(slide, 0.55, 2.5, 9.0, 0.35,
-                 "Capital commitment and drawdown history not available in source document.",
-                 11, color=GRAY_LABEL)
-
-    # Page number
-    add_text(slide, 8.5, 0.05, 1.0, 0.35, "Page 3 / 5", 8, color=GRAY_LABEL, align=PP_ALIGN.RIGHT)
+    if show_eq and data.get("equalization_note"):
+        add_text(slide, 0.35, 5.05, 9.3, 0.3,
+                 f"* {data['equalization_note']}", 8, color=GRAY_LABEL)
 
 
-def build_slide4_wire(slide, prs, data):
-    """Wire Transfer Instructions slide."""
-    set_slide_bg(slide, SLIDE_BG)
+# ═══════════════════════════════════════════════════════════════════════════
+# Slide 4: Wire (REDESIGNED — VERIFIED inside gold header bar, no overlap)
+# ═══════════════════════════════════════════════════════════════════════════
 
-    lp       = data.get("lp_name", "")
+def build_slide4_wire(slide, prs, data, profile: EntityProfile):
+    pal = profile.palette
+    NAVY_DARK = rgb(pal.navy_dark)
+    NAVY_MID = rgb(pal.navy_mid)
+    GOLD = rgb(pal.gold)
+    GOLD_L = rgb(pal.gold_light)
+
+    set_slide_bg(slide, WHITE)
+
+    lp = data.get("lp_name") or profile.legal_name
     due_date = data.get("due_date", "")
-    amount   = data.get("amount_due", "")
-    warning  = data.get("wire_warning",
-                        "Payment must be sent from an account in the exact name of the Limited Partner.")
+    amount = data.get("amount_due", "")
+    warning = data.get("wire_warning",
+                       "Payment must be sent from an account in the exact name of the Limited Partner.")
 
-    # Source fund info
-    src_bank    = data.get("source_bank", "—")
-    src_holder  = lp
-    src_acct    = data.get("source_account", "—")
-    src_currency= "USD"
-    src_amount  = f"USD {amount}" if not str(amount).startswith("USD") else amount
+    src_bank = data.get("source_bank") or profile.source_bank
+    src_acct = data.get("source_account") or profile.source_account
 
-    # Beneficiary info
-    ben_bank    = data.get("beneficiary_bank", "—")
-    ben_address = data.get("beneficiary_address", "—")
-    ben_aba     = data.get("beneficiary_aba", "—")
-    ben_swift   = data.get("beneficiary_swift", "—")
-    ben_name    = data.get("fund_name", "—")
-    ben_acct    = data.get("beneficiary_account", "—")
-    reference   = data.get("reference", lp)
+    ben_bank = data.get("beneficiary_bank")
+    ben_address = data.get("beneficiary_address")
+    ben_aba = data.get("beneficiary_aba")
+    ben_swift = data.get("beneficiary_swift")
+    ben_name = data.get("fund_name")
+    ben_acct = data.get("beneficiary_account")
+    reference = data.get("reference") or lp
 
-    # Header bar
-    add_shape(slide, 0, 0, 10.0, 0.9, NAVY_DARK)
-    add_shape(slide, 0, 0, 0.25, 5.625, GOLD)
-    add_text(slide, 0.45, 0.15, 8.0, 0.6, "WIRE TRANSFER INSTRUCTIONS", 22, bold=True, color=WHITE)
-    add_text(slide, 0.45, 0.15, 9.5, 0.6, f"Payment Due: {due_date}", 13, color=GOLD_LIGHT, align=PP_ALIGN.RIGHT)
+    # ─── Layout: header — body two cards — warning ──────────────────────────
+    # Header
+    add_shape(slide, 0, 0, 0.17, 5.625, GOLD)
+    add_shape(slide, 0.35, 0.20, 9.3, 0.55, NAVY_DARK)
+    add_text(slide, 0.45, 0.25, 6.0, 0.5, "WIRE TRANSFER INSTRUCTIONS", 20, bold=True, color=WHITE)
+    add_text(slide, 5.5, 0.28, 4.15, 0.4, f"Payment Due: {due_date}", 11, color=GOLD_L, align=PP_ALIGN.RIGHT)
 
-    # ── SOURCE FUND panel (left) ──────────────────────────────────────────────
-    add_shape(slide, 0.35, 1.05, 4.3, 4.0, WHITE)
-    add_shape(slide, 0.35, 1.05, 4.3, 0.42, NAVY_MID)
-    add_text(slide, 0.45, 1.11, 4.1, 0.3, "SOURCE FUND", 11, bold=True, color=WHITE)
+    # ── Body: two cards same height ──
+    card_top = 0.95
+    card_bottom = 4.75
+    card_h = card_bottom - card_top
+
+    src_left = 0.35
+    src_right = 4.55
+    src_w = src_right - src_left
+    ben_left = 4.95
+    ben_right = 9.65
+    ben_w = ben_right - ben_left
+
+    # ── SOURCE FUND card ──
+    add_shape(slide, src_left, card_top, src_w, card_h, rgb("FAFBFD"))
+    # navy header bar inside card
+    add_shape(slide, src_left, card_top, src_w, 0.42, NAVY_MID)
+    add_text(slide, src_left + 0.15, card_top + 0.06, src_w - 0.3, 0.32,
+             "SOURCE FUND", 11, bold=True, color=WHITE)
 
     src_fields = [
         ("Bank Name",      src_bank),
-        ("Account Holder", src_holder),
+        ("Account Holder", profile.legal_name),
         ("Account No.",    src_acct),
-        ("Currency",       src_currency),
-        ("Amount",         src_amount),
+        ("Currency",       "USD"),
+        ("Amount",         fmt_usd(amount)),
     ]
-    y = 1.60
+    y = card_top + 0.55
     for label, val in src_fields:
-        add_text(slide, 0.55, y,      3.9, 0.22, label, 9,  bold=True, color=GRAY_LABEL)
-        c = GOLD if label == "Amount" else DARK_TEXT
-        s = 15 if label == "Amount" else 13
-        add_text(slide, 0.55, y+0.22, 3.9, 0.34, val,   s,  bold=True, color=c)
+        add_text(slide, src_left + 0.2, y, src_w - 0.4, 0.22, label, 9, bold=True, color=GRAY_LABEL)
+        is_amount = (label == "Amount")
+        c = GOLD if is_amount else DARK_TEXT
+        s = 15 if is_amount else 13
+        add_text(slide, src_left + 0.2, y + 0.22, src_w - 0.4, 0.34, val, s, bold=True, color=c)
         y += 0.62
 
-    # Arrow connector between panels
-    add_shape(slide, 4.62, 2.65, 0.4, 0.04, GOLD)
-    arrow_tb = add_textbox(slide, 4.58, 2.50, 0.5, 0.30)
-    p = arrow_tb.text_frame.paragraphs[0]
-    r = p.add_run(); r.text = "▶"; r.font.size = Pt(16); r.font.color.rgb = GOLD
+    # ── Arrow ──
+    arrow_x = (src_right + ben_left) / 2 - 0.18
+    arr = add_textbox(slide, arrow_x, 2.60, 0.4, 0.4)
+    p = arr.text_frame.paragraphs[0]
+    p.alignment = PP_ALIGN.CENTER
+    r = p.add_run(); r.text = "▶"; r.font.size, r.font.color.rgb = Pt(22), GOLD
 
-    # ── BENEFICIARY panel (right) ─────────────────────────────────────────────
-    add_shape(slide, 5.0, 1.05, 4.65, 4.0, WHITE)
-    add_shape(slide, 5.0, 1.05, 4.65, 0.42, GOLD)
-    add_text(slide, 5.1, 1.11, 4.45, 0.3, "BENEFICIARY", 11, bold=True, color=WHITE)
+    # ── BENEFICIARY card ──
+    add_shape(slide, ben_left, card_top, ben_w, card_h, rgb("FAFBFD"))
+    # gold header bar with VERIFIED stamp INSIDE the header (no overlap)
+    add_shape(slide, ben_left, card_top, ben_w, 0.42, GOLD)
+    add_text(slide, ben_left + 0.15, card_top + 0.06, ben_w * 0.5, 0.32,
+             "BENEFICIARY", 11, bold=True, color=WHITE)
+    # VERIFIED badge — small pill, inside the gold header, right-aligned
+    verified_w = 0.95
+    verified_h = 0.26
+    verified_x = ben_right - verified_w - 0.15
+    verified_y = card_top + 0.08
+    add_shape(slide, verified_x, verified_y, verified_w, verified_h, GREEN_VER)
+    add_text(slide, verified_x, verified_y + 0.025, verified_w, verified_h - 0.05,
+             "✓ VERIFIED", 9, bold=True, color=WHITE, align=PP_ALIGN.CENTER)
 
-    # Skip ABA if empty, to save space
+    # Beneficiary fields — show "Not provided" italic gray for empty values
     ben_fields = [
-        ("Bank Name",     ben_bank),
-        ("Bank Address",  ben_address),
+        ("Bank Name",    ben_bank),
+        ("Bank Address", ben_address),
+        ("Account Name", ben_name),
+        ("Account No.",  ben_acct),
+        ("SWIFT Code",   ben_swift),
+        ("Reference",    reference),
     ]
-    if ben_aba and ben_aba not in ("—", "-", ""):
-        ben_fields.append(("ABA No.", ben_aba))
-    ben_fields += [
-        ("Account Name",  ben_name),
-        ("Account No.",   ben_acct),
-        ("SWIFT Code",    ben_swift),
-        ("Reference",     reference),
-    ]
-    y = 1.58
+    if ben_aba and str(ben_aba).strip() not in ("", "—", "-"):
+        ben_fields.insert(2, ("ABA No.", ben_aba))
+
+    n_fields = len(ben_fields)
+    spacing = (card_h - 0.55) / n_fields
+    y = card_top + 0.55
     for label, val in ben_fields:
-        add_text(slide, 5.1, y,      4.35, 0.20, label, 8, bold=True, color=GRAY_LABEL)
-        add_text(slide, 5.1, y+0.20, 4.35, 0.27, val,   11, bold=True, color=DARK_TEXT)
-        y += 0.50
+        add_text(slide, ben_left + 0.2, y, ben_w - 0.4, 0.20, label, 8, bold=True, color=GRAY_LABEL)
+        if val is None or str(val).strip() in ("", "—", "-"):
+            add_text(slide, ben_left + 0.2, y + 0.20, ben_w - 0.4, 0.26,
+                     "Not provided", 10, italic=True, color=GRAY_LABEL)
+        else:
+            add_text(slide, ben_left + 0.2, y + 0.20, ben_w - 0.4, 0.26,
+                     str(val), 11, bold=True, color=DARK_TEXT)
+        y += spacing
 
-    # Verified badge — positioned bottom-right inside beneficiary panel (not clipped)
-    add_shape(slide, 7.4, 4.85, 1.3, 0.40, rgb("CC1111"))
-    add_text(slide, 7.4, 4.87, 1.3, 0.36, "VERIFIED", 11, bold=True, color=WHITE, align=PP_ALIGN.CENTER)
-
-    # Warning bar at bottom
-    add_shape(slide, 0.35, 5.15, 9.3, 0.32, GRAY_WARN)
-    add_text(slide, 0.45, 5.18, 9.1, 0.25,
-             f"⚠  {warning}", 8, color=DARK_TEXT)
+    # ── Warning footer ──
+    add_shape(slide, 0.35, 4.95, 7.5, 0.32, GRAY_WARN)
+    add_text(slide, 0.45, 4.98, 7.3, 0.25, f"⚠  {warning}", 8, color=DARK_TEXT)
 
 
-def build_slide5_approval(slide, prs, data):
-    """Management Approval slide with signature boxes."""
-    set_slide_bg(slide, SLIDE_BG)
+# ═══════════════════════════════════════════════════════════════════════════
+# Slide 5: Approval
+# ═══════════════════════════════════════════════════════════════════════════
 
-    lp          = data.get("lp_name", "")
-    fund        = data.get("fund_name", "")
-    investment  = data.get("investment_type", data.get("call_breakdown", {}).get("description", "Capital Call"))
-    amount_due  = data.get("amount_due", "")
-    due_date    = data.get("due_date", "")
-    manager     = data.get("fund_manager", "")
-    month_year  = _extract_month_year(data.get("notice_date", ""))
+def build_slide5_approval(slide, prs, data, profile: EntityProfile):
+    pal = profile.palette
+    NAVY_DARK = rgb(pal.navy_dark)
+    NAVY_MID = rgb(pal.navy_mid)
+    GOLD = rgb(pal.gold)
+    GOLD_L = rgb(pal.gold_light)
 
-    signatories = data.get("signatories", [
-        {"role": "Prepared by",     "name": ""},
-        {"role": "Approved by",     "name": ""},
-        {"role": "Acknowledged by", "name": ""},
-    ])
+    set_slide_bg(slide, rgb("121B3D"))
 
-    # Gold left bar
+    lp = data.get("lp_name") or profile.legal_name
+    fund = data.get("fund_name", "")
+    investment = data.get("investment_type",
+                          (data.get("call_breakdown") or {}).get("description", "Capital Call"))
+    amount_due = data.get("amount_due", "")
+    due_date = data.get("due_date", "")
+    manager = data.get("fund_manager", "")
+    month_year = _extract_month_year(data.get("notice_date", ""))
+
+    payload_sigs = data.get("signatories") or []
+    signatories = payload_sigs if payload_sigs else [
+        {"role": s.role, "name": s.name} for s in profile.default_signers
+    ]
+
     add_shape(slide, 0, 0, 0.25, 5.625, GOLD)
-    # Blue bottom bar
     add_shape(slide, 0, 5.3, 10.0, 0.325, NAVY_MID)
 
-    # Title
     add_text(slide, 0.45, 0.4, 9.1, 0.7, "MANAGEMENT APPROVAL", 30, bold=True, color=WHITE)
     add_text(slide, 0.45, 1.1, 9.1, 0.4,
-             "Please review and approve the following capital call payment", 14, color=GOLD_LIGHT)
+             "Please review and approve the following capital call payment", 14, color=GOLD_L)
 
-    # Info box
     add_shape(slide, 1.5, 1.65, 7.0, 1.8, NAVY_MID)
-    add_shape(slide, 1.5, 1.65, 0.07, 1.8, GOLD)  # gold left accent on box
+    add_shape(slide, 1.5, 1.65, 0.07, 1.8, GOLD)
 
     info_rows = [
         ("Fund:",       fund),
         ("Manager:",    manager) if manager else ("Investment:", investment),
         ("LP Account:", lp),
-        ("Amount Due:", f"USD {amount_due}  |  Due: {due_date}" if not str(amount_due).startswith("USD")
-                        else f"{amount_due}  |  Due: {due_date}"),
+        ("Amount Due:", f"{fmt_usd(amount_due)}  |  Due: {due_date}"),
     ]
     y = 1.78
     for label, val in info_rows:
-        add_text(slide, 1.75, y, 1.5,  0.33, label, 11, bold=True, color=GOLD_LIGHT)
-        add_text(slide, 3.20, y, 5.1,  0.33, val,   11, color=WHITE)
+        add_text(slide, 1.75, y, 1.5, 0.33, label, 11, bold=True, color=GOLD_L)
+        add_text(slide, 3.20, y, 5.1, 0.33, val, 11, color=WHITE)
         y += 0.38
 
-    # Signature boxes
     n_sigs = len(signatories)
-    box_w  = 9.0 / n_sigs - 0.1
-    for idx, sig in enumerate(signatories):
-        x = 0.25 + idx * (box_w + 0.15)
-        bx = add_shape(slide, x, 3.45, box_w, 1.64, GRAY_BOX)
-
-        # Role label
+    box_w = 9.0 / n_sigs - 0.1
+    for i, sig in enumerate(signatories):
+        x = 0.25 + i * (box_w + 0.15)
+        add_shape(slide, x, 3.45, box_w, 1.64, GRAY_BOX)
         role_tb = add_textbox(slide, x + 0.15, 3.55, box_w - 0.2, 0.30)
         p = role_tb.text_frame.paragraphs[0]
-        r = p.add_run(); r.text = sig.get("role", ""); r.font.size = Pt(9)
-        r.font.bold = True; r.font.color.rgb = GOLD
-
-        # Signature line
+        r = p.add_run(); r.text = sig.get("role", "")
+        r.font.size, r.font.bold, r.font.color.rgb = Pt(9), True, GOLD
         line_tb = add_textbox(slide, x + 0.15, 4.25, box_w - 0.2, 0.25)
         p = line_tb.text_frame.paragraphs[0]
-        r = p.add_run()
-        r.text = "______________________________________"
-        r.font.size = Pt(7); r.font.color.rgb = GRAY_LINE
-
-        # Name
+        r = p.add_run(); r.text = "______________________________________"
+        r.font.size, r.font.color.rgb = Pt(7), GRAY_LINE
         name_tb = add_textbox(slide, x + 0.15, 4.55, box_w - 0.2, 0.30)
         p = name_tb.text_frame.paragraphs[0]
-        r = p.add_run(); r.text = sig.get("name", ""); r.font.size = Pt(9)
-        r.font.bold = True; r.font.color.rgb = DARK_TEXT
+        r = p.add_run(); r.text = sig.get("name", "")
+        r.font.size, r.font.bold, r.font.color.rgb = Pt(9), True, DARK_TEXT
 
-    # Footer
-    add_text(slide, 0.45, 5.32, 9.1, 0.2,
-             f"{lp.upper()}  |  {month_year}  |  CONFIDENTIAL", 8, color=GRAY_LABEL)
-
-
-# ── HELPERS ───────────────────────────────────────────────────────────────────
-
-def fmt_usd(val):
-    """Format a value as USD string. Accepts number or string like '288742.95' or '$288,742.95'."""
-    if not val or val in ("—", "-", ""):
-        return "—"
-    s = str(val).replace("$", "").replace(",", "").strip()
-    try:
-        f = float(s)
-        return f"${f:,.2f}"
-    except:
-        return str(val)
+    add_text(slide, 0.45, 5.32, 7.5, 0.2,
+             f"{profile.legal_name.upper()}  |  {month_year}  |  CONFIDENTIAL", 8, color=GRAY_LABEL)
 
 
-def _extract_month_year(date_str):
-    """'April 1, 2026' -> 'April 2026'"""
-    if not date_str:
-        return datetime.now().strftime("%B %Y")
-    months = ["January","February","March","April","May","June",
-              "July","August","September","October","November","December"]
-    for m in months:
-        if m in date_str:
-            # extract year
-            parts = date_str.replace(",", "").split()
-            year = next((p for p in parts if p.isdigit() and len(p) == 4), "")
-            return f"{m} {year}"
-    return date_str
+# ═══════════════════════════════════════════════════════════════════════════
+# Main entry — dynamic slide count based on matrix pagination
+# ═══════════════════════════════════════════════════════════════════════════
 
-
-# ── MAIN ENTRY POINT ──────────────────────────────────────────────────────────
-
-def generate_capital_call_pptx(data: dict) -> bytes:
-    """
-    Generate a 5-slide Capital Call Approval PPTX.
-
-    Args:
-        data: Extracted fields dict (from Claude JSON output)
-
-    Returns:
-        bytes: The .pptx file as binary bytes (ready to write or send via HTTP)
-    """
+def generate_capital_call_pptx(data: dict, profile: EntityProfile) -> bytes:
     prs = Presentation()
-    prs.slide_width  = emu(10.0)
+    prs.slide_width = emu(10.0)
     prs.slide_height = emu(5.625)
+    blank = prs.slide_layouts[6]
 
-    blank_layout = prs.slide_layouts[6]  # blank layout
+    matrix = data.get("portfolio_matrix") or {}
+    matrix_pages = paginate_matrix(matrix, profile.slide3_layout)
+    n_matrix_pages = len(matrix_pages)
+    total_slides = 4 + n_matrix_pages   # cover + summary + N + wire + approval
 
-    slides_builders = [
-        build_slide1_cover,
-        build_slide2_summary,
-        build_slide3_portfolio,
-        build_slide4_wire,
-        build_slide5_approval,
-    ]
+    # Slide 1: Cover
+    s = prs.slides.add_slide(blank)
+    build_slide1_cover(s, prs, data, profile)
+    draw_page_pill(s, profile, 1, total_slides)
 
-    for builder in slides_builders:
-        slide = prs.slides.add_slide(blank_layout)
-        builder(slide, prs, data)
+    # Slide 2: Summary
+    s = prs.slides.add_slide(blank)
+    build_slide2_summary(s, prs, data, profile)
+    draw_page_pill(s, profile, 2, total_slides)
+
+    # Slides 3 .. 2+N: Matrix pages
+    for i, page in enumerate(matrix_pages):
+        s = prs.slides.add_slide(blank)
+        page_info = {
+            **page,
+            "page_num": i + 1,
+            "total_pages": n_matrix_pages,
+            "deck_slide_num": 3 + i,
+            "deck_total_slides": total_slides,
+        }
+        # White background for matrix slides
+        set_slide_bg(s, WHITE)
+        build_slide3_page(s, prs, data, profile, page_info)
+        draw_page_pill(s, profile, 3 + i, total_slides)
+
+    # Slide N+3: Wire
+    s = prs.slides.add_slide(blank)
+    build_slide4_wire(s, prs, data, profile)
+    draw_page_pill(s, profile, 3 + n_matrix_pages, total_slides)
+
+    # Slide N+4: Approval
+    s = prs.slides.add_slide(blank)
+    build_slide5_approval(s, prs, data, profile)
+    draw_page_pill(s, profile, 4 + n_matrix_pages, total_slides)
 
     buf = io.BytesIO()
     prs.save(buf)
     return buf.getvalue()
 
 
-# ── CLI TEST ──────────────────────────────────────────────────────────────────
+# ─── CLI ────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     import sys, json
+    from entity_profiles import resolve
 
     if len(sys.argv) > 1:
         with open(sys.argv[1]) as f:
             data = json.load(f)
     else:
-        # Sample test data (MSA-style)
         data = {
-            "fund_name": "MSA Venture Fund III L.P.",
-            "lp_name": "Five Elements Capital Pte Ltd",
-            "notice_date": "April 1, 2026",
-            "due_date": "April 17, 2026",
-            "amount_due": "4,986.30",
-            "capital_commitment": "1,000,000.00",
-            "drawn_capital": "904,715.24",
-            "undrawn_commitment": "95,284.76",
-            "drawdown_number": "Drawdown Notice #18",
-            "investment_target": "MSA Venture Fund III L.P. — Management Fee",
-            "investment_type": "Management Fee",
-            "fund_manager": "",
-            "call_breakdown": {
-                "investments": "",
-                "management_fee": "4,986.30",
-                "equalization_interest": "",
-                "description": "Management Fee"
+            "lp_entity": "LPE",
+            "lp_name": "Life Projects Eternals Pte. Ltd.",
+            "fund_name": "CA Select Co-Investments 2024 (Cayman Feeder), LP",
+            "fund_manager": "Cambridge Associates / State Street",
+            "notice_date": "April 03, 2026",
+            "due_date": "April 09, 2026",
+            "amount_due": "288,742.95",
+            "investor_code": "180301",
+            "portfolio_matrix": {
+                "month_year": "April 2026",
+                "due_date_label": "April 09, 2026",
+                "current_fund": "CA Select",
+                "funds": [
+                    {"name":"Clearlake",   "committed":5000000,"total_invested":849744,"remaining":4150256},
+                    {"name":"Galvanize",   "committed":1000000,"total_invested":510413,"remaining":489587},
+                    {"name":"Thoma Bravo", "committed":5000000,"total_invested":471442,"remaining":4528558},
+                    {"name":"CA Select",   "committed":1000000,"total_invested":271081,"remaining":728919},
+                ],
+                "calls_by_fund": {
+                    "Clearlake":   [{"amount":349957,"date":"Sep '25"}, {"amount":499787,"date":"Jan '26"}],
+                    "Galvanize":   [{"amount":360165,"date":"Oct '25"}, {"amount":7613,"date":"Oct '25"},
+                                    {"amount":124635,"date":"Nov '25"}, {"amount":18000,"date":"Mar '26"}],
+                    "Thoma Bravo": [{"amount":471442,"date":"Dec '25"}],
+                    "CA Select":   [{"amount":271081,"date":"Apr '26","is_current":True}],
+                },
             },
-            "source_bank": "Barclays",
-            "source_account": "72594433",
-            "beneficiary_bank": "East-West Bank",
-            "beneficiary_address": "9300 Flair Drive, 4th Fl. El Monte, CA 91731",
-            "beneficiary_aba": "—",
-            "beneficiary_swift": "EWBKUS66XXX",
-            "beneficiary_account": "8003211862",
-            "reference": "Five Elements Capital Pte Ltd",
-            "wire_warning": "Payment must be sent from an account in the exact name of the Limited Partner. After wiring, provide SWIFT/federal reference to MSAVFIII@langhamhall.com",
-            "signatories": [
-                {"role": "Prepared by",     "name": "Yopi Ivanda"},
-                {"role": "Approved by",     "name": "Kimin Tanoto"},
-                {"role": "Acknowledged by", "name": "Fiona Tanoto"}
-            ],
-            "call_history": []
         }
 
-    out_path = "test_output.pptx"
-    pptx_bytes = generate_capital_call_pptx(data)
-    with open(out_path, "wb") as f:
-        f.write(pptx_bytes)
-    print(f"Generated: {out_path}  ({len(pptx_bytes):,} bytes)")
+    profile = resolve(data)
+    out = generate_capital_call_pptx(data, profile)
+    fn = f"test_{profile.code}.pptx"
+    with open(fn, "wb") as f:
+        f.write(out)
+    print(f"Generated {fn}  ({len(out):,} bytes, entity={profile.code})")

@@ -1,197 +1,237 @@
-# Capital Call PPTX Generator — Deployment Guide
+# pptx_converter
 
-Service ini menerima JSON dari Make.com (hasil ekstraksi Claude dari PDF),
-lalu mengembalikan file `.pptx` siap pakai — 5 slide, desain sama persis
-dengan template yang sudah ada.
+Entity-aware Capital Call PPTX generator. Receives JSON payloads from the
+Apps Script pipeline and returns approval decks with **paginated portfolio
+matrices** (5 rows per page, auto-generate new pages on overflow).
 
----
-
-## File Structure
-
-```
-capital_call_pptx_service/
-├── app.py              ← Flask server (endpoint Make.com memanggil)
-├── generate_pptx.py    ← Engine pembuat PPTX (5 slide builder)
-├── requirements.txt    ← Dependencies Python
-├── Procfile            ← Start command untuk Render/Railway
-├── sample_data.json    ← Contoh JSON input (MSA & CA Select)
-└── README.md           ← File ini
-```
+| Entity | Layout | Body rows | Matrix pages | Total slides |
+|---|---|---:|---:|---:|
+| **5E** | calls_as_rows | 15 | 3 | 7 |
+| **ATH** | funds_as_rows | 7 | 2 | 6 |
+| **LPE** | calls_as_rows_with_total | 4 | 1 | 5 |
 
 ---
 
-## Deploy ke Render (Gratis)
+## Project layout
 
-### Langkah 1 — Push ke GitHub
+```
+pptx_converter/
+├── app.py                    # Flask routes + error handling
+├── entity_profiles.py        # LP entity registry + reconciliation
+├── slide3_builders.py        # paginated matrix renderers (5E/ATH/LPE)
+├── generate_pptx.py          # 5-base-slide deck assembly
+├── requirements.txt          # Flask 3 + python-pptx + gunicorn
+├── runtime.txt               # Python 3.11.7
+├── render.yaml               # Render IaC spec (primary)
+├── Procfile                  # fallback start command
+├── .gitignore
+├── samples/                  # test payloads, one per entity
+│   ├── payload_5E.json
+│   ├── payload_ATH.json
+│   └── payload_LPE.json
+└── scripts/                  # post-deploy smoke tests
+    ├── smoke_test.ps1        # Windows / PowerShell
+    └── smoke_test.sh         # Linux / macOS / CI
+```
 
-```bash
+---
+
+## Deploy to Render
+
+### Option A — one-click (render.yaml auto-detected)
+
+```powershell
+# from the project root
 git init
-git add .
-git commit -m "initial: capital call pptx service"
-git remote add origin https://github.com/USERNAME/capital-call-pptx.git
+git add -A
+git commit -m "Initial pptx_converter deploy (stage2 paginated)"
+git remote add origin <your_repo_url>
 git push -u origin main
 ```
 
-### Langkah 2 — Buat Web Service di Render
+Then in the Render dashboard:
+1. **New** → **Blueprint** → pick the repo
+2. Render reads `render.yaml`, provisions one Web Service named `pptx-generator`
+3. Build runs automatically; service ready when `/health` returns 200
 
-1. Buka https://render.com → **New** → **Web Service**
-2. Connect repo GitHub yang sudah di-push
-3. Isi konfigurasi:
+### Option B — manual web service
 
-| Field | Value |
-|---|---|
-| **Environment** | Python 3 |
-| **Build Command** | `pip install -r requirements.txt` |
-| **Start Command** | `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 60` |
-| **Plan** | Free |
-
-4. (Opsional) Tambahkan Environment Variable:
-   - `PPTX_API_KEY` = secret token bebas, misal `gc-pptx-2026`
-   - Nanti di Make.com tambahkan header: `Authorization: Bearer gc-pptx-2026`
-
-5. Klik **Deploy** — tunggu ~2 menit hingga status **Live**
-
-6. Catat URL service, contoh: `https://capital-call-pptx.onrender.com`
+1. **New** → **Web Service** → connect repo
+2. Environment: **Python 3**
+3. Build command: `pip install -r requirements.txt`
+4. Start command: `gunicorn app:app --bind 0.0.0.0:$PORT --workers 2 --timeout 60`
+5. Health check path: `/health`
+6. Region: **Singapore** (or whichever matches your Apps Script + Drive locality)
 
 ---
 
-## Endpoint API
+## Smoke test after deploy
+
+```powershell
+# Windows
+.\scripts\smoke_test.ps1                                    # tests prod URL
+.\scripts\smoke_test.ps1 -BaseUrl http://localhost:8000     # local
+
+# Linux / macOS
+./scripts/smoke_test.sh
+./scripts/smoke_test.sh http://localhost:8000
+```
+
+Each script hits `/health`, `/entities`, and `POST /generate` once per entity,
+downloading the resulting `.pptx` into `$TEMP` / `$TMPDIR` for visual inspection.
+
+---
+
+## API reference
 
 ### `GET /health`
-Cek apakah service jalan.
+Liveness check. Used by Render and Apps Script.
+```json
+{"status": "ok", "service": "pptx_converter", "entities_registered": 3}
 ```
-curl https://capital-call-pptx.onrender.com/health
-→ {"status": "ok", "time": "2026-04-12T..."}
-```
+
+### `GET /entities`
+Introspection — returns the full registered entity profile, including fund
+list and accounting rules. Useful for the Apps Script side to verify that its
+`ENTITY_PROFILES` mirror is in sync with the Python source of truth.
 
 ### `POST /generate`
-Terima JSON, kembalikan file `.pptx` sebagai binary download.
+Request body: JSON payload (see `samples/payload_*.json` for the contract).
+Response: binary `.pptx` (Content-Type
+`application/vnd.openxmlformats-officedocument.presentationml.presentation`),
+`Content-Disposition: attachment; filename=CapitalCall_<entity>_<date>.pptx`.
 
-```bash
-curl -X POST https://capital-call-pptx.onrender.com/generate \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer gc-pptx-2026" \
-  -d @sample_data.json \
-  --output "output.pptx"
-```
+Status codes:
+- `200` — success
+- `400` — empty / malformed JSON
+- `413` — payload over 5 MB
+- `422` — entity unresolvable or reconciliation drift
+- `500` — generation failure (with traceback when `FLASK_DEBUG=1`)
 
-### `POST /generate-base64`  ← **Direkomendasikan untuk Make.com**
-Sama seperti `/generate`, tapi mengembalikan JSON berisi PPTX dalam
-format base64. Lebih mudah diproses di Make.com tanpa parsing binary.
-
-```bash
-curl -X POST https://capital-call-pptx.onrender.com/generate-base64 \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer gc-pptx-2026" \
-  -d @sample_data.json
-```
-
-Response:
+### `POST /generate-base64`
+Same input. Returns JSON:
 ```json
 {
-  "filename": "File PPTX - Convert Date 1204.pptx",
-  "base64": "UEsDBBQAAAAIA...",
-  "size_bytes": 37448
+  "entity": "LPE",
+  "filename": "CapitalCall_LPE_April_03_2026.pptx",
+  "size_bytes": 38110,
+  "matrix_pages": 1,
+  "total_slides": 5,
+  "pptx_base64": "UEsDBBQABgAI..."
 }
 ```
 
----
-
-## Konfigurasi di Make.com
-
-### Module: HTTP → Make a request
-
-| Field | Value |
-|---|---|
-| **URL** | `https://capital-call-pptx.onrender.com/generate-base64` |
-| **Method** | POST |
-| **Headers** | `Content-Type: application/json` |
-| **Headers** | `Authorization: Bearer gc-pptx-2026` |
-| **Body type** | Raw |
-| **Content type** | JSON (application/json) |
-| **Request content** | JSON output dari Claude module sebelumnya |
-
-### Module berikutnya: Google Drive → Upload a file
-
-Gunakan output dari HTTP module:
-- **File name**: `{{http_module.filename}}`  
-- **Data**: `{{base64ToBinary(http_module.base64)}}`
-- **Folder**: ID Folder PPTX (`1BDXR1odJU7eqeWpuANqF6aGHLVQ1m-D4`)
+Use when the calling agent prefers base64 inline (e.g. Apps Script
+`UrlFetchApp` chunked transfer concerns).
 
 ---
 
-## JSON Input — Field Reference
+## Payload contract
 
+Minimal fields:
 ```json
 {
-  "fund_name":            "Nama fund lengkap",
-  "lp_name":              "Nama LP / investor",
-  "notice_date":          "April 1, 2026",
-  "due_date":             "April 17, 2026",
-  "amount_due":           "4,986.30",
-  "capital_commitment":   "1,000,000.00",
-  "drawn_capital":        "904,715.24",
-  "undrawn_commitment":   "95,284.76",
-  "drawdown_number":      "Drawdown Notice #18",
-  "investment_target":    "Fund — Management Fee",
-  "investment_type":      "Management Fee",
-  "fund_manager":         "Nama fund manager (opsional)",
-  "equalization_note":    "Catatan equalization (opsional)",
-
+  "lp_entity": "5E | ATH | LPE",
+  "lp_name": "Five Elements Capital Pte. Ltd.",
+  "fund_name": "Colbeck Strategic Lending III FNT Feeder, LP",
+  "notice_date": "April 15, 2026",
+  "due_date": "April 28, 2026",
+  "amount_due": "584,497.00",
   "call_breakdown": {
-    "investments":          "271,081.16",
-    "management_fee":       "10,383.56",
-    "equalization_interest":"7,278.23",
-    "description":          "Deskripsi singkat"
+    "investments": "584497.00",
+    "management_fee": "",
+    "equalization_interest": ""
   },
-
-  "source_bank":          "Barclays",
-  "source_account":       "72594433",
-
-  "beneficiary_bank":     "East-West Bank",
-  "beneficiary_address":  "9300 Flair Drive, 4th Fl. El Monte, CA 91731",
-  "beneficiary_aba":      "121140399",
-  "beneficiary_swift":    "EWBKUS66XXX",
-  "beneficiary_account":  "8003211862",
-  "reference":            "Five Elements Capital Pte Ltd",
-  "wire_warning":         "Teks peringatan wire transfer...",
-
-  "signatories": [
-    {"role": "Prepared by",     "name": "Yopi Ivanda"},
-    {"role": "Approved by",     "name": "Kimin Tanoto"},
-    {"role": "Acknowledged by", "name": "Fiona Tanoto"}
-  ],
-
-  "call_history": [
-    {
-      "label":       "1st",
-      "description": "Capital Call",
-      "amount":      "538,282",
-      "date":        "Sep 2022",
-      "is_current":  false
-    },
-    {
-      "label":       "15th",
-      "description": "Management Fee",
-      "amount":      "4,986",
-      "date":        "Apr 2026",
-      "is_current":  true
+  "portfolio_matrix": {
+    "month_year": "April 2026",
+    "due_date_label": "April 28, 2026",
+    "current_fund": "Colbeck",
+    "funds": [
+      {"name": "MSA", "committed": 1000000, "total_invested": 904715, "remaining": 95285},
+      ...
+    ],
+    "calls_by_fund": {
+      "MSA": [{"amount": 538282, "date": "Sep '22"}, ...],
+      ...
     }
-  ]
+  }
 }
 ```
 
-**Semua field opsional** — jika kosong atau tidak ada, slide tetap
-dirender dengan graceful fallback (kosong / "—").
+`portfolio_matrix` is built by Apps Script from the per-entity Google Sheet —
+see the Apps Script side (`subagent_c_v5.gs`) for the accumulation logic.
+
+Reconciliation rule (enforced server-side, returns 422 on drift):
+```
+investments + management_fee + equalization_interest ≈ amount_due  (tolerance $0.01)
+```
+`equalization_interest` is rejected for entities where
+`accounting.equalization_supported = False`.
 
 ---
 
-## Catatan Penting
+## Local development
 
-- **Free tier Render**: service "sleep" setelah 15 menit idle.
-  Request pertama setelah tidur butuh ~30 detik cold start.
-  Untuk Make.com, set timeout HTTP module ke 60 detik.
-- **Render free disk**: ephemeral — jangan simpan file di disk.
-  Service ini sudah 100% stateless (output langsung ke response).
-- Jika butuh selalu online, upgrade ke Render Starter ($7/bulan)
-  atau pindah ke Railway (free $5 credit/bulan).
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+
+# Run dev server
+$env:FLASK_DEBUG = "1"
+python app.py                       # listens on :8000
+
+# In another terminal — render a deck against local server
+.\scripts\smoke_test.ps1 -BaseUrl http://localhost:8000
+```
+
+```bash
+# Linux / macOS
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+FLASK_DEBUG=1 python app.py
+
+./scripts/smoke_test.sh http://localhost:8000
+```
+
+You can also exercise the generator directly (skipping the Flask layer):
+```bash
+python3 generate_pptx.py samples/payload_LPE.json
+# → writes test_LPE.pptx to the current dir
+```
+
+---
+
+## Tuning
+
+Pagination threshold lives at the top of `slide3_builders.py`:
+
+```python
+MAX_MATRIX_ROWS_PER_PAGE = 5      # change here, redeploy
+```
+
+All three layouts respect this constant uniformly. No other knobs needed.
+
+---
+
+## Versioning
+
+| Version | Marker | What's in it |
+|---|---|---|
+| Stage 1 | branch / tag `stage1` | Entity-aware dispatch, simple slide 3 |
+| Stage 2 (current) | branch / tag `stage2-paginated` | Paginated matrix, redesigned wire slide |
+
+Bump the `service-version` string in `app.py` `/` route when shipping.
+
+---
+
+## Related components (not in this repo)
+
+- **Apps Script** (`subagent_c_v5.gs`) — receives the PDF, extracts data via
+  Claude, accumulates calls in a per-entity Google Sheet, builds the
+  `portfolio_matrix` payload, POSTs to this service, then emails the resulting
+  deck to the reviewer.
+- **Per-entity Google Sheets** — one ledger per entity with two tabs (`calls`,
+  `funds`). Source of truth for the cumulative state. Bootstrap helper
+  `bootstrapEntitySheet_(code)` lives in the Apps Script.
